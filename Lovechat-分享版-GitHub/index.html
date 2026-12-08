@@ -3973,7 +3973,8 @@ async existingEventIds(ids,field='nativeEventId'){
             if(d.multiple){
                 const shuffled=d.options.map((_,i)=>i);
                 for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
-                d.selected=shuffled.slice(0,1+Math.floor(Math.random()*shuffled.length)).sort((a,b)=>a-b);
+                const count=Math.random()<0.1?shuffled.length:1+Math.floor(Math.random()*(shuffled.length-1));
+                d.selected=shuffled.slice(0,count).sort((a,b)=>a-b);
             }else d.selected=Math.floor(Math.random()*d.options.length);
             msg.isRead=true;
             replies.push({id:Date.now()+Math.random(),sender:'contact',type:'text',content:msg.content,time:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),decisionReplyTo:msg.id,decision:{...d,options:[...d.options],selected:Array.isArray(d.selected)?[...d.selected]:d.selected}});
