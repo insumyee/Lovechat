@@ -3197,6 +3197,23 @@ async existingEventIds(ids,field='nativeEventId'){
         refreshAllSettingsUI(); renderLetters(); renderMoments(); checkMoments(); startActiveMessaging(); rescheduleAllPendingLetters();
     }
 
+    // Export the original event timestamp, independently of the short time shown in chat.
+    function exportMessageDateTime(msg) {
+        for (const value of [msg.timestamp, msg.createdAt, msg.id]) {
+            if (value == null || value === '') continue;
+            let stamp = Number(value);
+            if (!Number.isFinite(stamp) && typeof value === 'string' && /^\d{4}[-/]/.test(value)) stamp = Date.parse(value);
+            if (!Number.isFinite(stamp) || stamp < 946684800000 || stamp > 8640000000000000) continue;
+            const date = new Date(stamp);
+            if (Number.isNaN(date.getTime())) continue;
+            const pad = number => String(number).padStart(2, '0');
+            return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+        }
+        // Legacy records without a valid timestamp must not be assigned today's date.
+        const knownTime = typeof msg.time === 'string' ? msg.time.trim() : '';
+        return knownTime ? '日期未知 ' + knownTime : '时间未知';
+    }
+
     async function exportChats() {
         const fullMessages = await ChatStore.all();
         if(fullMessages.length === 0) {
@@ -3212,7 +3229,7 @@ async existingEventIds(ids,field='nativeEventId'){
 
         fullMessages.forEach(msg => {
             const sender = msg.sender === 'user' ? myNickname : contactNick;
-            const time = msg.time || new Date(msg.id).toLocaleTimeString();
+            const time = exportMessageDateTime(msg);
             let content = msg.content;
             if (msg.type === 'image' || msg.isEmojiImage) content = '[图片]';
             if (msg.type === 'pat') content = msg.content;
