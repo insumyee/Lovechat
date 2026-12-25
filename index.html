@@ -1058,6 +1058,10 @@
 #settingsPanel .download-fallback{display:flex;align-items:center;gap:12px;margin:10px 0 0;padding:10px 12px;border:1px solid #eee;border-radius:10px;background:#f7f7f8;font-size:11px}
 #settingsPanel .download-fallback a{flex:1;min-width:0;color:#85858c;text-decoration:none;overflow-wrap:anywhere}
 #settingsPanel .download-fallback button{flex:none;padding:0;width:26px;height:26px;background:transparent!important;color:#999;box-shadow:none;font-size:18px;line-height:26px}
+</style><style id="card-search-edit-style">
+#cardLibraryPage .word-search-edit{display:block;box-sizing:border-box;width:100%;min-height:76px;padding:9px 10px;margin:0;border:1px solid #e5e5e9;border-radius:10px;background:#f5f5f7;color:#666;font-family:inherit;font-size:12px;line-height:1.75;resize:vertical}
+#cardLibraryPage .word-search-edit-error{font-size:11px;line-height:1.6;color:#999;margin-top:6px}
+#cardLibraryPage .word-search-actions button:disabled{opacity:.4;cursor:default}
 </style></head>
 <body>
 <div class="chat-app" id="chatApp">
@@ -1856,11 +1860,54 @@
         if(version!==cardSearchVersion)return;host.replaceChildren();const maxPage=Math.max(0,Math.ceil(matches.length/30)-1);page=Math.min(page,maxPage);
         for(const item of matches.slice(page*30,page*30+30)){
             const row=document.createElement('div');row.className='word-search-row'+(item.blocked?' word-is-blocked':'');const body=document.createElement('div');body.className='word-search-content';const text=document.createElement('p');text.append(highlightKeyword(item.text,query));const group=document.createElement('span');group.className='word-search-group';group.textContent=item.group.name||'分组 '+(cardGroups.indexOf(item.group)+1);body.append(text,group);if(item.blocked){const badge=document.createElement('span');badge.className='word-blocked-badge';badge.textContent='已屏蔽';body.append(badge);}
-            const actions=document.createElement('div');actions.className='word-search-actions';const toggle=document.createElement('button');toggle.type='button';toggle.textContent=item.blocked?'取消屏蔽':'屏蔽';toggle.onclick=()=>mutateSearchCard(item,'block',query,version,page);const remove=document.createElement('button');remove.type='button';remove.textContent='删除';remove.onclick=()=>mutateSearchCard(item,'delete',query,version,page);actions.append(toggle,remove);row.append(body,actions);host.append(row);
+            const actions=document.createElement('div');actions.className='word-search-actions';const toggle=document.createElement('button');toggle.type='button';toggle.textContent=item.blocked?'取消屏蔽':'屏蔽';toggle.onclick=()=>mutateSearchCard(item,'block',query,version,page);const remove=document.createElement('button');remove.type='button';remove.textContent='删除';remove.onclick=()=>mutateSearchCard(item,'delete',query,version,page);const edit=document.createElement('button');edit.type='button';edit.textContent='修改';edit.onclick=()=>editSearchCard(item,row,body,actions,query,version,page);actions.append(edit,toggle,remove);row.append(body,actions);host.append(row);
         }
         document.getElementById('cardSearchStatus').textContent=matches.length?'找到 '+matches.length+' 条字卡':'未找到匹配字卡';document.getElementById('cardSearchPageNumber').textContent=(page+1)+' / '+(maxPage+1);
         const prev=document.getElementById('previousCardSearchPage'),next=document.getElementById('nextCardSearchPage');prev.disabled=page===0;next.disabled=page>=maxPage;prev.onclick=()=>renderCardSearchResults(query,version,page-1);next.onclick=()=>renderCardSearchResults(query,version,page+1);
     }
+
+    async function updateSearchCardText(item,value) {
+        if(cardMutationBusy)throw Error('正在保存，请稍后再试');
+        const text=value.trim();
+        if(!text)throw Error('字卡内容不能为空');
+        if(/[\r\n]/.test(text))throw Error('每行一张字卡，请不要换行');
+        const group=cardGroups.find(g=>g.id===item.group.id);
+        if(!group||group.cards[item.index]!==item.text)throw Error('这张字卡已变化，请重新搜索');
+        if(text===item.text)return;
+        if(group.cards.some((card,index)=>index!==item.index&&card===text))throw Error('本组已有相同字卡，请修改内容');
+        const oldCards=[...group.cards],oldBlocked=[...(group.blocked||[])];cardMutationBusy=true;
+        try {
+            group.cards[item.index]=text;
+            const blocked=new Set(oldBlocked.filter(card=>group.cards.includes(card)));
+            if(oldBlocked.includes(item.text))blocked.add(text);
+            group.blocked=[...blocked];validateCardGroups(cardGroups);syncCardPool();
+            if(!await saveAll())throw Error('修改未保存，请重试');
+        } catch(error) {
+            group.cards=oldCards;group.blocked=oldBlocked;syncCardPool();
+            try{writeSmallSetting('love_share_card_groups',JSON.stringify(cardGroups));writeSmallSetting('love_share_cards',JSON.stringify(cards));}catch{}
+            throw error;
+        } finally {cardMutationBusy=false;}
+        renderCardGroups();
+    }
+    function editSearchCard(item,row,body,actions,query,version,page) {
+        if (row.querySelector('.word-search-edit') || cardMutationBusy) return;
+        const original=body.querySelector('p'),input=document.createElement('textarea'),error=document.createElement('div');
+        input.className='word-search-edit';input.rows=3;input.value=item.text;input.setAttribute('aria-label','修改字卡');
+        error.className='word-search-edit-error';error.setAttribute('role','alert');
+        original.replaceWith(input);body.append(error);
+        const save=document.createElement('button'),cancel=document.createElement('button');save.type=cancel.type='button';save.textContent='保存';cancel.textContent='取消';actions.replaceChildren(save,cancel);
+        const restore=()=>{if(version===cardSearchVersion)renderCardSearchResults(query,version,page);};
+        cancel.onclick=restore;
+        save.onclick=async()=>{
+            save.disabled=cancel.disabled=true;input.disabled=true;error.textContent='';
+            try {await updateSearchCardText(item,input.value);restore();}
+            catch(failure){error.textContent=failure.message||'修改未保存，请重试';}
+            finally{save.disabled=cancel.disabled=false;input.disabled=false;}
+        };
+        input.addEventListener('keydown',event=>{if(event.isComposing)return;if(event.key==='Escape'){event.preventDefault();restore();}else if(event.key==='Enter'&&(event.ctrlKey||event.metaKey)){event.preventDefault();save.click();}});
+        input.focus();input.setSelectionRange(input.value.length,input.value.length);
+    }
+
     let cardMutationBusy=false;
     async function mutateSearchCard(item,action,query,version,page){
         if(cardMutationBusy)return;const group=cardGroups.find(g=>g.id===item.group.id);if(!group||group.cards[item.index]!==item.text){refreshCardSearch();return;}
@@ -3197,6 +3244,23 @@ async existingEventIds(ids,field='nativeEventId'){
         refreshAllSettingsUI(); renderLetters(); renderMoments(); checkMoments(); startActiveMessaging(); rescheduleAllPendingLetters();
     }
 
+    // Export the original event timestamp, independently of the short time shown in chat.
+    function exportMessageDateTime(msg) {
+        for (const value of [msg.timestamp, msg.createdAt, msg.id]) {
+            if (value == null || value === '') continue;
+            let stamp = Number(value);
+            if (!Number.isFinite(stamp) && typeof value === 'string' && /^\d{4}[-/]/.test(value)) stamp = Date.parse(value);
+            if (!Number.isFinite(stamp) || stamp < 946684800000 || stamp > 8640000000000000) continue;
+            const date = new Date(stamp);
+            if (Number.isNaN(date.getTime())) continue;
+            const pad = number => String(number).padStart(2, '0');
+            return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+        }
+        // Legacy records without a valid timestamp must not be assigned today's date.
+        const knownTime = typeof msg.time === 'string' ? msg.time.trim() : '';
+        return knownTime ? '日期未知 ' + knownTime : '时间未知';
+    }
+
     async function exportChats() {
         const fullMessages = await ChatStore.all();
         if(fullMessages.length === 0) {
@@ -3212,7 +3276,7 @@ async existingEventIds(ids,field='nativeEventId'){
 
         fullMessages.forEach(msg => {
             const sender = msg.sender === 'user' ? myNickname : contactNick;
-            const time = msg.time || new Date(msg.id).toLocaleTimeString();
+            const time = exportMessageDateTime(msg);
             let content = msg.content;
             if (msg.type === 'image' || msg.isEmojiImage) content = '[图片]';
             if (msg.type === 'pat') content = msg.content;
@@ -3973,7 +4037,8 @@ async existingEventIds(ids,field='nativeEventId'){
             if(d.multiple){
                 const shuffled=d.options.map((_,i)=>i);
                 for(let i=shuffled.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[shuffled[i],shuffled[j]]=[shuffled[j],shuffled[i]];}
-                d.selected=shuffled.slice(0,1+Math.floor(Math.random()*shuffled.length)).sort((a,b)=>a-b);
+                const count=Math.random()<0.1?shuffled.length:1+Math.floor(Math.random()*(shuffled.length-1));
+                d.selected=shuffled.slice(0,count).sort((a,b)=>a-b);
             }else d.selected=Math.floor(Math.random()*d.options.length);
             msg.isRead=true;
             replies.push({id:Date.now()+Math.random(),sender:'contact',type:'text',content:msg.content,time:new Date().toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),decisionReplyTo:msg.id,decision:{...d,options:[...d.options],selected:Array.isArray(d.selected)?[...d.selected]:d.selected}});
@@ -4314,13 +4379,14 @@ const backgroundGroup=document.createElement('section');backgroundGroup.id='pers
 // Selecting a solid background makes it visible immediately, rather than leaving it behind an image.
 const previousBackgroundColorApply=applyCustomColor;applyCustomColor=async function(control,value){if(control.picker!=='chatBgColorPicker'||!parseHexColor(value))return previousBackgroundColorApply(control,value);const previous={image:chatBgImage,color:chatAreaBgColor};chatBgImage='';const saved=await previousBackgroundColorApply(control,value);if(!saved){chatBgImage=previous.image;chatAreaBgColor=previous.color;applyAppearance();}else document.getElementById('backgroundResetHint').textContent='';return saved;};
 </script><script id="indexed-historical-quotes">var historyQuoteEpoch=0;
+const HISTORICAL_QUOTE_MAX_AGE=5*24*60*60*1000;
 const historicalQuotePlans=new Map();
 function historyQuoteKey(id){return Number.isFinite(id)?String(id):'ambient';}
-function eligibleHistoricalQuote(message,cutoff){return !!(message&&message.sender==='user'&&['text','image'].includes(message.type)&&!message.withdrawn&&typeof message.content==='string'&&message.content.trim()&&Number.isFinite(message.id)&&message.id<cutoff&&!withdrawnIds.includes(message.id)&&!deletedMessageIds.includes(message.id));}
-function historyTextRange(cutoff=Number.MAX_VALUE,type='text'){return IDBKeyRange.bound(['user',type,0],['user',type,cutoff],false,true);}
+function eligibleHistoricalQuote(message,cutoff){const at=message?messageDate(message)?.getTime():null,now=Date.now();return !!(Number.isFinite(at)&&at>=now-HISTORICAL_QUOTE_MAX_AGE&&at<=now&&message&&message.sender==='user'&&['text','image'].includes(message.type)&&!message.withdrawn&&typeof message.content==='string'&&message.content.trim()&&Number.isFinite(message.id)&&message.id<cutoff&&!withdrawnIds.includes(message.id)&&!deletedMessageIds.includes(message.id));}
+function historyTextRange(cutoff=Number.MAX_VALUE,type='text'){const since=Date.now()-HISTORICAL_QUOTE_MAX_AGE;if(!Number.isFinite(cutoff)||cutoff<=since)return null;return IDBKeyRange.bound(['user',type,since],['user',type,cutoff],false,true);}
 async function compactHistoricalQuote(message){if(!/^data:image\//i.test(message.content)||message.content.length<=60000)return message;const bitmap=await createImageBitmap(await(await fetch(message.content)).blob());try{const scale=Math.min(1,160/Math.max(bitmap.width,bitmap.height)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);return {...message,content:canvas.toDataURL('image/webp',.75)}}finally{bitmap.close()}}
-async function readHistoricalQuoteOffset(range,offset=0,direction='next'){return new Promise((resolve,reject)=>{const tx=LoveDB.db.transaction('chat_rows'),req=tx.objectStore('chat_rows').index('userTextHistory').openCursor(range,direction);let skipped=false;req.onsuccess=()=>{const cursor=req.result;if(!cursor){resolve(null);return}if(!skipped&&offset>0){skipped=true;cursor.advance(offset);return}resolve(cursor.value.message)};req.onerror=()=>reject(req.error);tx.onabort=()=>reject(tx.error||Error('历史引用读取中断'))});}
-async function prepareHistoricalQuotes(sourceId=null,alias=sourceId){const epoch=historyQuoteEpoch;let cutoff=sourceId,list=[];try{if(!Number.isFinite(cutoff)){const latest=LoveDB.db?(await Promise.all(['text','image'].map(type=>readHistoricalQuoteOffset(historyTextRange(Number.MAX_VALUE,type),0,'prev')))).filter(Boolean).sort((a,b)=>b.id-a.id)[0]:messages.filter(m=>m.sender==='user'&&['text','image'].includes(m.type)).sort((a,b)=>b.id-a.id)[0];cutoff=latest?.id??Date.now();}if(LoveDB.db){const ranges=['text','image'].map(type=>historyTextRange(cutoff,type)),counts=await Promise.all(ranges.map(range=>new Promise((resolve,reject)=>{const req=LoveDB.db.transaction('chat_rows').objectStore('chat_rows').index('userTextHistory').count(range);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)}))),count=counts[0]+counts[1],offsets=new Set();for(let i=0;i<24&&list.length<3&&offsets.size<count;i++){const offset=Math.floor(Math.random()*count);if(offsets.has(offset))continue;offsets.add(offset);try{let candidate=await readHistoricalQuoteOffset(ranges[offset<counts[0]?0:1],offset<counts[0]?offset:offset-counts[0]);if(candidate?.content&&typeof candidate.content==='object')candidate=await ChatStore.decode(candidate);if(eligibleHistoricalQuote(candidate,cutoff))list.push(await compactHistoricalQuote(candidate))}catch(error){console.warn('历史引用图片暂不可用，跳过此条',error)}}}else{const pool=messages.filter(m=>eligibleHistoricalQuote(m,cutoff));while(pool.length&&list.length<3)list.push(await compactHistoricalQuote(pool.splice(Math.floor(Math.random()*pool.length),1)[0]));}}catch(error){console.warn('历史引用暂不可用，本次回复不附引用',error)}if(epoch!==historyQuoteEpoch||window.lovechatDataBusy)return false;const plan={cutoff,list};for(const key of new Set([historyQuoteKey(sourceId),historyQuoteKey(alias)]))historicalQuotePlans.set(key,plan);while(historicalQuotePlans.size>8)historicalQuotePlans.delete(historicalQuotePlans.keys().next().value);return true;}
+async function readHistoricalQuoteOffset(range,offset=0,direction='next'){if(!range)return null;return new Promise((resolve,reject)=>{const tx=LoveDB.db.transaction('chat_rows'),req=tx.objectStore('chat_rows').index('userTextHistory').openCursor(range,direction);let skipped=false;req.onsuccess=()=>{const cursor=req.result;if(!cursor){resolve(null);return}if(!skipped&&offset>0){skipped=true;cursor.advance(offset);return}resolve(cursor.value.message)};req.onerror=()=>reject(req.error);tx.onabort=()=>reject(tx.error||Error('历史引用读取中断'))});}
+async function prepareHistoricalQuotes(sourceId=null,alias=sourceId){const epoch=historyQuoteEpoch;let cutoff=sourceId,list=[];try{if(!Number.isFinite(cutoff)){const latest=LoveDB.db?(await Promise.all(['text','image'].map(type=>readHistoricalQuoteOffset(historyTextRange(Number.MAX_VALUE,type),0,'prev')))).filter(Boolean).sort((a,b)=>b.id-a.id)[0]:messages.filter(m=>m.sender==='user'&&['text','image'].includes(m.type)).sort((a,b)=>b.id-a.id)[0];cutoff=latest?.id??Date.now();}if(LoveDB.db){const ranges=['text','image'].map(type=>historyTextRange(cutoff,type)),counts=await Promise.all(ranges.map(range=>!range?Promise.resolve(0):new Promise((resolve,reject)=>{const req=LoveDB.db.transaction('chat_rows').objectStore('chat_rows').index('userTextHistory').count(range);req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)}))),count=counts[0]+counts[1],offsets=new Set();for(let i=0;i<24&&list.length<3&&offsets.size<count;i++){const offset=Math.floor(Math.random()*count);if(offsets.has(offset))continue;offsets.add(offset);try{let candidate=await readHistoricalQuoteOffset(ranges[offset<counts[0]?0:1],offset<counts[0]?offset:offset-counts[0]);if(candidate?.content&&typeof candidate.content==='object')candidate=await ChatStore.decode(candidate);if(eligibleHistoricalQuote(candidate,cutoff))list.push(await compactHistoricalQuote(candidate))}catch(error){console.warn('历史引用图片暂不可用，跳过此条',error)}}}else{const pool=messages.filter(m=>eligibleHistoricalQuote(m,cutoff));while(pool.length&&list.length<3)list.push(await compactHistoricalQuote(pool.splice(Math.floor(Math.random()*pool.length),1)[0]));}}catch(error){console.warn('历史引用暂不可用，本次回复不附引用',error)}if(epoch!==historyQuoteEpoch||window.lovechatDataBusy)return false;const plan={cutoff,list};for(const key of new Set([historyQuoteKey(sourceId),historyQuoteKey(alias)]))historicalQuotePlans.set(key,plan);while(historicalQuotePlans.size>8)historicalQuotePlans.delete(historicalQuotePlans.keys().next().value);return true;}
 function selectHistoricalQuote(sourceId=null){const plan=historicalQuotePlans.get(historyQuoteKey(sourceId));if(!plan)return null;const pool=plan.list.filter(m=>eligibleHistoricalQuote(m,plan.cutoff));return pool.length?pool[Math.floor(Math.random()*pool.length)]:null;}
 const activeBeforeHistoricalQuotes=contactActiveMessage;contactActiveMessage=async function(...args){if(window.__lovechatIsSleepTime?.()||window.lovechatDataBusy)return;const epoch=historyQuoteEpoch;await prepareHistoricalQuotes(null);if(epoch!==historyQuoteEpoch||window.lovechatDataBusy||window.__lovechatIsSleepTime?.())return;return activeBeforeHistoricalQuotes(...args)};
 const applyBeforeHistoricalQuotes=applyBackupData;applyBackupData=function(data){historyQuoteEpoch++;historicalQuotePlans.clear();return applyBeforeHistoricalQuotes(data)};
