@@ -3097,6 +3097,8 @@ async existingEventIds(ids,field='nativeEventId'){
     async function contactActiveMessage() {
         if(isReplying) return;
         isReplying = true;
+        shareAmbientTypingPending++;
+        try {
         const delay = Math.floor(Math.random() * (maxDelay - minDelay + 1) + minDelay) * 1000;
         showTypingIndicator();
         await new Promise(r => setTimeout(r, delay));
@@ -3133,6 +3135,7 @@ async existingEventIds(ids,field='nativeEventId'){
         drainQueuedReply();
         maybeScheduleRetraction(messages.at(-1));
         saveAll(); renderAllMessages();
+            } finally {shareAmbientTypingPending--;renderShareWaiting();}
     }
 
     function startActiveMessaging() {
@@ -4238,9 +4241,9 @@ function shareReplyRoll(){return Math.random()<.08;}
 function personalReplyDelay(){return Math.floor(Math.random()*(maxDelay-minDelay+1)+minDelay)*1000;}
 function buildPersonalReplyBatch(sourceId=null){const result=[],replyBatch='share-'+Date.now()+':'+Math.random(),count=1+Math.floor(Math.random()*3);for(let i=0;i<count;i++){const roll=Math.random()*100;let type='text',content='',image=false,quote=null;if(roll<70&&enabledCards().length){content=mixContactTextEmoji(mergedContactCard(enabledCards()));if(Math.random()<.3)quote=selectHistoricalQuote(sourceId)}else if(roll<90){const all=[...textEmojis.map(content=>({content,image:false})),...customEmojis.map(e=>({content:e.base64,image:true}))];if(all.length){const e=all[Math.floor(Math.random()*all.length)];content=e.content;image=e.image}else content='😊'}else if(pats.length){type='pat';content=contactNick+' '+pats[Math.floor(Math.random()*pats.length)]}if(!content)content='✨';result.push({sender:'contact',type:image?'image':type,content,isEmojiImage:image,replyBatch,inReplyTo:sourceId,quoteMsg:quote?.content||null,quoteMsgId:quote?.id||null,quoteAuthor:quote?(quote.sender==='user'?myNickname:contactNick):null})}return result;}
 async function persistShareReplyJobs(){if(LoveDB.db)await LoveDB.set(SHARE_REPLY_KEY,shareReplyJobs);else localStorage.setItem(SHARE_REPLY_KEY,JSON.stringify(shareReplyJobs));}
-function renderShareWaiting(){const waiting=shareReplyJobs.some(job=>!job.readOnly)||!!window.__lovechatHasNativeReplies?.();isReplying=waiting;if(waiting)showTypingIndicator();else hideTypingIndicator();}
+function renderShareWaiting(){const waiting=shareEmptySendPending>0||shareAmbientTypingPending>0||shareReplyJobs.some(job=>!job.readOnly)||!!window.__lovechatHasNativeReplies?.();isReplying=waiting;if(waiting&&shareCanShowTyping())showTypingIndicator();else hideTypingIndicator();}
 async function processShareReplies(){if(!shareReplyLoaded||shareReplyBusy||!dataReady||window.lovechatDataBusy||(window.LovechatNative?.queueReplies&&!shareReplyJobs.length))return;shareReplyBusy=true;try{const due=shareReplyJobs.filter(job=>job.at<=Date.now());for(const job of due){if(job.readOnly){await ChatStore.markSourceRead(job.sourceId);}else if(!(await ChatStore.existingNativeEventIds([job.eventId])).includes(job.eventId)&&!messages.some(m=>m.nativeEventId===job.eventId)){messages.push({...job.message,id:job.at+Math.random(),createdAt:job.at,time:new Date(job.at).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}),nativeEventId:job.eventId});maybeScheduleRetraction(messages.at(-1));await ChatStore.markSourceRead(job.sourceId);renderAllMessages();}if(!await saveAll())throw Error('回复尚未保存，稍后重试');if(!job.readOnly&&!(await ChatStore.existingNativeEventIds([job.eventId])).includes(job.eventId))throw Error('回复未确认保存');shareReplyJobs=shareReplyJobs.filter(x=>x!==job);await persistShareReplyJobs();}renderShareWaiting();}catch(error){showNotice(error.message||'回复暂未保存，将自动重试')}finally{shareReplyBusy=false;}}
-function requestShareReply(sourceId=null,force=false){const request=shareReplyRequest.then(async()=>{if(!dataReady||window.lovechatDataBusy)return false;for(let n=0;!shareReplyLoaded&&n<200;n++)await new Promise(r=>setTimeout(r,25));if(!shareReplyLoaded){showNotice('待回复记录尚未读取，请稍后重试');return false;}const user=await shareReplySource(sourceId);if(user?.replyTaskQueued)return true;const readOnly=user?.replyDisposition?user.replyDisposition==='skip':!force&&!!user&&shareReplyRoll();if(user)user.replyDisposition=readOnly?'skip':'reply';if(!await saveAll()){if(user)delete user.replyDisposition;showNotice('消息未能保存，请稍后重试');return false;}if(user)await patchShareReplySource(user.id,{replyDisposition:user.replyDisposition});const id=sourceId??Date.now()+Math.random();const quoteEpoch=historyQuoteEpoch;if(!readOnly)await prepareHistoricalQuotes(sourceId,id);if(window.lovechatDataBusy||quoteEpoch!==historyQuoteEpoch)return false;if(window.__lovechatQueuePersonalReply?.(id,readOnly)){if(user){user.replyTaskQueued=true;user.replyQueueState='queued';await patchShareReplySource(user.id,{replyDisposition:user.replyDisposition,replyTaskQueued:true,replyQueueState:'queued'});await saveAll()}return true;}const batch=readOnly?[null]:buildPersonalReplyBatch(sourceId);let at=Math.max(Date.now(),...shareReplyJobs.map(job=>job.at))+Math.max(1,personalReplyDelay());const jobs=batch.map((message,i)=>{if(i)at+=800+Math.floor(Math.random()*1000);return {eventId:'reply-share-'+id+'-'+i,sourceId,readOnly,at,message}});const existing=new Set(shareReplyJobs.map(job=>job.eventId));shareReplyJobs.push(...jobs.filter(job=>!existing.has(job.eventId)));try{await persistShareReplyJobs();if(user){user.replyTaskQueued=true;user.replyQueueState='queued';await patchShareReplySource(user.id,{replyDisposition:user.replyDisposition,replyTaskQueued:true,replyQueueState:'queued'});await saveAll()}}catch(error){shareReplyJobs=shareReplyJobs.filter(job=>!jobs.includes(job));if(user)delete user.replyDisposition;await saveAll();showNotice('回复任务未保存，请检查储存空间');return false;}renderShareWaiting();return true;}).catch(error=>{showNotice(error.message||'回复任务未能保存，请重试');return false});shareReplyRequest=request.catch(()=>{});return request;}
+function requestShareReply(sourceId=null,force=false){const request=shareReplyRequest.then(async()=>{if(!dataReady||window.lovechatDataBusy)return false;for(let n=0;!shareReplyLoaded&&n<200;n++)await new Promise(r=>setTimeout(r,25));if(!shareReplyLoaded){showNotice('待回复记录尚未读取，请稍后重试');return false;}const user=await shareReplySource(sourceId);if(user?.replyTaskQueued)return true;const readOnly=user?.replyDisposition?user.replyDisposition==='skip':!force&&!!user&&shareReplyRoll();if(user)user.replyDisposition=readOnly?'skip':'reply';if(!await saveAll()){if(user)delete user.replyDisposition;showNotice('消息未能保存，请稍后重试');return false;}if(user)await patchShareReplySource(user.id,{replyDisposition:user.replyDisposition});const id=sourceId??Date.now()+Math.random();noteShareTypingSource(id,sourceId,user);const quoteEpoch=historyQuoteEpoch;if(!readOnly)await prepareHistoricalQuotes(sourceId,id);if(window.lovechatDataBusy||quoteEpoch!==historyQuoteEpoch)return false;if(window.__lovechatQueuePersonalReply?.(id,readOnly)){if(user){user.replyTaskQueued=true;user.replyQueueState='queued';await patchShareReplySource(user.id,{replyDisposition:user.replyDisposition,replyTaskQueued:true,replyQueueState:'queued'});await saveAll()}return true;}const batch=readOnly?[null]:buildPersonalReplyBatch(sourceId);let at=Math.max(Date.now(),...shareReplyJobs.map(job=>job.at))+Math.max(1,personalReplyDelay());const jobs=batch.map((message,i)=>{if(i)at+=800+Math.floor(Math.random()*1000);return {eventId:'reply-share-'+id+'-'+i,sourceId,readOnly,at,message}});const existing=new Set(shareReplyJobs.map(job=>job.eventId));shareReplyJobs.push(...jobs.filter(job=>!existing.has(job.eventId)));try{await persistShareReplyJobs();if(user){user.replyTaskQueued=true;user.replyQueueState='queued';await patchShareReplySource(user.id,{replyDisposition:user.replyDisposition,replyTaskQueued:true,replyQueueState:'queued'});await saveAll()}}catch(error){shareReplyJobs=shareReplyJobs.filter(job=>!jobs.includes(job));if(user)delete user.replyDisposition;await saveAll();showNotice('回复任务未保存，请检查储存空间');return false;}renderShareWaiting();return true;}).catch(error=>{showNotice(error.message||'回复任务未能保存，请重试');return false});shareReplyRequest=request.catch(()=>{});return request;}
 startContactReply=function(){return requestShareReply(null,true)};
 drainQueuedReply=function(){if(queuedContactReply){queuedContactReply=false;requestShareReply(null,true)}};
 document.getElementById('sendMsgBtn').onclick=()=>{const input=document.getElementById('textInput'),text=input.value.trim();if(text){input.value='';return sendUserMessage(text)}return requestShareReply(null,true)};
@@ -4391,5 +4394,45 @@ function selectHistoricalQuote(sourceId=null){const plan=historicalQuotePlans.ge
 const activeBeforeHistoricalQuotes=contactActiveMessage;contactActiveMessage=async function(...args){if(window.__lovechatIsSleepTime?.()||window.lovechatDataBusy)return;const epoch=historyQuoteEpoch;await prepareHistoricalQuotes(null);if(epoch!==historyQuoteEpoch||window.lovechatDataBusy||window.__lovechatIsSleepTime?.())return;return activeBeforeHistoricalQuotes(...args)};
 const applyBeforeHistoricalQuotes=applyBackupData;applyBackupData=function(data){historyQuoteEpoch++;historicalQuotePlans.clear();return applyBeforeHistoricalQuotes(data)};
 const historyQuotesReady=setInterval(()=>{if(!dataReady)return;clearInterval(historyQuotesReady);prepareHistoricalQuotes(null)},150);
+</script><script id="share-read-before-typing">
+// A queued reply is not proof that the other party has read its source message.
+const SHARE_TYPING_SOURCES_KEY='love_share_typing_sources_v1';
+let shareEmptySendPending=0,shareAmbientTypingPending=0,shareTypingRefreshBusy=false;
+const shareTypingSources=new Map();
+try{const rows=JSON.parse(localStorage.getItem(SHARE_TYPING_SOURCES_KEY)||'[]');if(Array.isArray(rows))for(const [id,value]of rows)if(Number.isFinite(id)&&value&&(value.sourceId===null||Number.isFinite(value.sourceId))&&Number.isFinite(value.readAt))shareTypingSources.set(id,value);}catch{}
+function persistShareTypingSources(){try{localStorage.setItem(SHARE_TYPING_SOURCES_KEY,JSON.stringify([...shareTypingSources]));}catch(error){console.warn('输入状态缓存未保存，回复任务不受影响',error);}}
+function noteShareTypingSource(id,sourceId,message){shareTypingSources.set(id,{sourceId:sourceId??null,readAt:message?.readAt??Date.now()+minDelay*1000,isRead:sourceId==null||message?.isRead===true});while(shareTypingSources.size>1000)shareTypingSources.delete(shareTypingSources.keys().next().value);persistShareTypingSources();}
+function shareTypingJobs(){
+ const jobs=shareReplyJobs.filter(job=>!job.readOnly).map(job=>({id:job.sourceId,sourceId:job.sourceId}));
+ if(window.__lovechatHasNativeReplies?.())try{const waits=JSON.parse(localStorage.getItem('love_personal_native_reply_waits_v1')||'[]');if(Array.isArray(waits))for(const job of waits)if(!job.readOnly&&Array.isArray(job.ids)&&job.ids.length)jobs.push({id:job.sourceId,sourceId:job.sourceId});}catch{}
+ return jobs;
+}
+function shareCanShowTyping(){
+ if(shareEmptySendPending>0||shareAmbientTypingPending>0)return true;
+ const jobs=shareTypingJobs();
+ if(!jobs.length)return !window.__lovechatHasNativeReplies?.();
+ return jobs.some(job=>{const info=shareTypingSources.get(job.id),sourceId=info?info.sourceId:job.sourceId;if(sourceId==null)return true;const message=messages.find(m=>m.id===sourceId&&m.sender==='user');return message?message.isRead===true:info?.isRead===true;});
+}
+async function refreshShareTypingSources(){
+ if(!dataReady||window.lovechatDataBusy||shareTypingRefreshBusy)return;shareTypingRefreshBusy=true;
+ try{let changed=false,reads=0;const seen=new Set();for(const job of shareTypingJobs()){
+  const info=shareTypingSources.get(job.id),sourceId=info?info.sourceId:job.sourceId;if(sourceId==null||seen.has(job.id))continue;seen.add(job.id);
+  const loaded=messages.find(m=>m.id===sourceId&&m.sender==='user');let message=loaded;
+  if(!message&&(!info||!info.isRead)&&(!info||info.readAt<=Date.now())&&reads<10){reads++;message=await shareReplySource(sourceId);}
+  if(!message)continue;
+  const value={sourceId,readAt:message.readAt??info?.readAt??sourceId+minDelay*1000,isRead:message.isRead===true};
+  if(!info||info.isRead!==value.isRead||info.readAt!==value.readAt){shareTypingSources.set(job.id,value);changed=true;}
+ }if(changed)persistShareTypingSources();}catch(error){console.warn('等待已读状态刷新',error);}finally{shareTypingRefreshBusy=false;renderShareWaiting();}
+}
+const shareShowTypingWithoutReadGuard=showTypingIndicator;
+showTypingIndicator=function(){if(!shareCanShowTyping()){hideTypingIndicator();return;}if(!typingIndicatorVisible)renderAllMessages();return shareShowTypingWithoutReadGuard();};
+function requestShareEmptySend(){if(!dataReady||window.lovechatDataBusy)return Promise.resolve(false);shareEmptySendPending++;showTypingIndicator();return Promise.resolve().then(()=>requestShareReply(null,true)).finally(()=>{shareEmptySendPending--;renderShareWaiting();});}
+document.getElementById('sendMsgBtn').onclick=()=>{const input=document.getElementById('textInput'),text=input.value.trim();if(text){input.value='';return sendUserMessage(text);}return requestShareEmptySend();};
+const shareReadsBeforeTyping=processRhythmReads;
+processRhythmReads=async function(...args){const result=await shareReadsBeforeTyping(...args);await refreshShareTypingSources();return result;};
+const shareApplyBeforeTyping=applyBackupData;
+applyBackupData=function(data){if(data.messages!==undefined){shareTypingSources.clear();persistShareTypingSources();}return shareApplyBeforeTyping(data);};
+setInterval(()=>{if(dataReady&&!window.lovechatDataBusy){renderShareWaiting();refreshShareTypingSources();}},250);
+
 </script></body>
 </html>
